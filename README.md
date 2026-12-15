@@ -158,7 +158,6 @@ If `pr-security-auditor-skill` helps protect your repositories or saves review h
 Need private enterprise rulesets (Terraform/IaC, GraphQL authorization, SOC 2 audit templates) or custom AI coding-agent workflows tailored to your stack?
 
 - **Email**: [sauravprasad932@gmail.com](mailto:sauravprasad932@gmail.com)
-- **LinkedIn**: [https://www.linkedin.com/in/saurav-prasad-9b9094339](https://www.linkedin.com/in/saurav-prasad-9b9094339)
 
 ---
 
