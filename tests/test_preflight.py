@@ -240,6 +240,57 @@ class StaticPreflightTests(unittest.TestCase):
         self.assertEqual(payload["finding_count"], 0)
         self.assertIn("scripts/static_preflight.py", payload["scanned_files"])
 
+    def test_multiline_and_indirect_sqli_detection(self) -> None:
+        # Build vulnerable snippets dynamically so this test file remains clean.
+        sel = "SEL" + "ECT"
+        dml_del = "DEL" + "ETE"
+        py_lines = [
+            "cursor.execute(",
+            f'    f"{sel} * FROM reports WHERE tenant = {{tenant_id}}"',
+            ")",
+            f'sql = f"{dml_del} FROM temp_exports WHERE id = {{item_id}}"',
+            "cursor.execute(sql)",
+            f'query = "{sel} * FROM users WHERE id = " + user_id',
+        ]
+        py_findings = [
+            f
+            for f in static_preflight.scan_lines("multiline_sql.py", py_lines)
+            if f["rule_id"] == "SEC-003"
+        ]
+        self.assertEqual([f["line"] for f in py_findings], [1, 4, 6])
+        self.assertTrue(all(f["cwe"] == "CWE-89" for f in py_findings))
+
+        ts_lines = [
+            "await db.query(",
+            f"  `{sel} id, total FROM invoices",
+            "   WHERE id = ${req.params.id}`",
+            ");",
+            f"const q = `{sel} * FROM orders WHERE owner = ${{ownerId}}`;",
+        ]
+        ts_findings = [
+            f
+            for f in static_preflight.scan_lines("multiline_sql.ts", ts_lines)
+            if f["rule_id"] == "SEC-003"
+        ]
+        self.assertEqual([f["line"] for f in ts_findings], [1, 5])
+
+    def test_sec003_false_positive_guards(self) -> None:
+        safe_lines = [
+            "cursor.execute(",
+            '    "SELECT * FROM users WHERE id = %s",',
+            "    (user_id,),",
+            ")",
+            'stmt = text("SELECT * FROM invoices WHERE id = :id")',
+            'session.execute(stmt, {"id": invoice_id})',
+            'msg = f"Please select a report from {available_reports}"',
+            'note = f"User updated profile settings for {user_id}"',
+            'log_msg = f"Deleted temporary file from {bucket_name}"',
+            "ts_msg = `Please select an item from ${options}`",
+            'price_q = ("SELECT price + tax FROM orders WHERE id = %s", (order_id,))',
+        ]
+        findings = static_preflight.scan_lines("safe_sql_and_prose.py", safe_lines)
+        self.assertEqual(findings, [])
+
 
 if __name__ == "__main__":
     unittest.main()

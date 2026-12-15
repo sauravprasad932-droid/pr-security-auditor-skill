@@ -77,6 +77,31 @@ SEVERITY_RANK: dict[str, int] = {sev: idx for idx, sev in enumerate(SEVERITY_ORD
 COMMENT_PREFIXES: tuple[str, ...] = ("#", "//", "/*", "*")
 MAX_SNIPPET_LENGTH = 200
 CORS_MULTILINE_WINDOW = 6
+MAX_SQL_SPAN_LINES = 25
+
+SQL_SINK_CALL_RE = re.compile(r"\.(?:execute|executemany|query|raw)\s*\(")
+SQL_SINK_CLAUSE_RE = re.compile(
+    r"\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|WITH)\b",
+    re.IGNORECASE,
+)
+SQL_DML_CLAUSE_RE = re.compile(
+    r"^\s*(?:\(\s*)*"
+    r"(?:"
+    r"SELECT\s+(?:DISTINCT\s+|ALL\s+)?"
+    r"(?:\*|[\w.`\"\[\]]+(?:\s*\([^)]*\))?(?:\s+AS\s+[\w.\"`]+)?"
+    r"(?:\s*,\s*[\w.`\"\[\]*]+(?:\s*\([^)]*\))?(?:\s+AS\s+[\w.\"`]+)?)*)"
+    r"\s+FROM\s+(?:[\w.`\"\[\]]+|\{[^}]+\}(?=\s+(?:WHERE|JOIN|ORDER|GROUP|LIMIT)\b))"
+    r"|INSERT\s+(?:OR\s+\w+\s+|IGNORE\s+)?INTO\s+[\w.`\"\[\]]+"
+    r"|UPDATE\s+[\w.`\"\[\]]+\s+SET\s+"
+    r"|DELETE\s+FROM\s+[\w.`\"\[\]]+"
+    r")\b",
+    re.IGNORECASE | re.DOTALL,
+)
+FSTRING_INTERP_RE = re.compile(r"(?<!\{)\{[^{}]+\}(?!\})")
+TEMPLATE_INTERP_RE = re.compile(r"\$\{[^}]+\}")
+AFTER_CONCAT_OR_FORMAT_RE = re.compile(r"^\s*(?:\+|%(?!=)|\.format\s*\()")
+BEFORE_CONCAT_RE = re.compile(r"\+\s*$")
+STMT_UNCLOSED_ASSIGN_RE = re.compile(r"(?:=|return\b)")
 
 
 class Finding(TypedDict):
@@ -109,6 +134,17 @@ class SecurityRule:
     cwe: str
     title: str
     pattern: re.Pattern[str] | None
+
+
+@dataclass(frozen=True)
+class _StringSegment:
+    """Extracted string or template literal segment within source text."""
+
+    prefix: str
+    quote: str
+    body: str
+    start: int
+    end: int
 
 
 CORS_WILDCARD_ORIGIN_RE = re.compile(
@@ -159,16 +195,7 @@ RULES: tuple[SecurityRule, ...] = (
         severity="CRITICAL",
         cwe="CWE-89",
         title="SQL injection via string interpolation or concatenation",
-        pattern=re.compile(
-            r"\.(?:execute|executemany|query|raw)\s*\(\s*(?:"
-            r"[fF][rR]?\"[^\"]*\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|WITH)\b[^\"]*\{[^}]+\}"
-            r"|[fF][rR]?'[^']*\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|WITH)\b[^']*\{[^}]+\}"
-            r"|`[^`]*\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|WITH)\b[^`]*\$\{[^}]+\}`?"
-            r"|\"[^\"]*\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|WITH)\b[^\"]*\"\s*(?:\+|%(?!\s*,)|\.format\s*\()"
-            r"|'[^']*\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|WITH)\b[^']*'\s*(?:\+|%(?!\s*,)|\.format\s*\()"
-            r")",
-            re.IGNORECASE,
-        ),
+        pattern=None,
     ),
     SecurityRule(
         rule_id="SEC-004",
@@ -406,6 +433,266 @@ def _make_finding(
     }
 
 
+def _match_quote_at(text: str, pos: int) -> tuple[str, str, int] | None:
+    """Detect string/template opening at pos; return (prefix, quote, body_start)."""
+    for prefix_len in (2, 1, 0):
+        quote_pos = pos + prefix_len
+        if quote_pos >= len(text):
+            continue
+        prefix = text[pos:quote_pos]
+        if prefix and not (
+            set(prefix.lower()).issubset({"f", "r", "u", "b"})
+            and (pos == 0 or not (text[pos - 1].isalnum() or text[pos - 1] == "_"))
+        ):
+            continue
+        if text.startswith('"""', quote_pos) or text.startswith("'''", quote_pos):
+            return prefix, text[quote_pos : quote_pos + 3], quote_pos + 3
+        ch = text[quote_pos]
+        if ch in {'"', "'"} or (prefix_len == 0 and ch == "`"):
+            return prefix, ch, quote_pos + 1
+    return None
+
+
+def _consume_string(text: str, body_start: int, quote: str) -> tuple[int, bool]:
+    """Advance past a string body and return (index_after_quote, was_closed)."""
+    j = body_start
+    qlen = len(quote)
+    while j < len(text):
+        if text[j] == "\\":
+            j += 2
+            continue
+        if text.startswith(quote, j):
+            return j + qlen, True
+        j += 1
+    return len(text), False
+
+
+def _skip_comment(text: str, pos: int) -> int | None:
+    """If pos starts a line or block comment outside strings, return index after it."""
+    if text[pos] == "#" or text.startswith("//", pos):
+        nl = text.find("\n", pos)
+        return len(text) if nl == -1 else nl
+    if text.startswith("/*", pos):
+        end = text.find("*/", pos + 2)
+        return len(text) if end == -1 else end + 2
+    return None
+
+
+def _scan_string_segments(text: str) -> list[_StringSegment]:
+    """Extract string and template literal segments while skipping comments."""
+    segments: list[_StringSegment] = []
+    i = 0
+    while i < len(text):
+        comment_end = _skip_comment(text, i)
+        if comment_end is not None:
+            i = comment_end
+            continue
+        opened = _match_quote_at(text, i)
+        if opened is not None:
+            prefix, quote, body_start = opened
+            end, was_closed = _consume_string(text, body_start, quote)
+            body_end = end - len(quote) if was_closed else end
+            segments.append(
+                _StringSegment(
+                    prefix=prefix,
+                    quote=quote,
+                    body=text[body_start:body_end],
+                    start=i,
+                    end=end,
+                )
+            )
+            i = end
+            continue
+        i += 1
+    return segments
+
+
+def _group_implicit_strings(
+    text: str, segments: list[_StringSegment]
+) -> list[tuple[list[_StringSegment], str, str]]:
+    """Merge Python adjacent string literals separated only by whitespace."""
+    groups: list[list[_StringSegment]] = []
+    for seg in segments:
+        if groups and not text[groups[-1][-1].end : seg.start].strip():
+            groups[-1].append(seg)
+        else:
+            groups.append([seg])
+
+    result: list[tuple[list[_StringSegment], str, str]] = []
+    for idx, grp in enumerate(groups):
+        prev_end = groups[idx - 1][-1].end if idx > 0 else 0
+        next_start = groups[idx + 1][0].start if idx + 1 < len(groups) else len(text)
+        before = text[prev_end : grp[0].start]
+        after = text[grp[-1].end : next_start]
+        result.append((grp, before, after))
+    return result
+
+
+def _segment_has_interpolation(seg: _StringSegment) -> bool:
+    """Return True if a string or template segment performs interpolation."""
+    if "f" in seg.prefix.lower() and FSTRING_INTERP_RE.search(seg.body):
+        return True
+    return seg.quote == "`" and bool(TEMPLATE_INTERP_RE.search(seg.body))
+
+
+def _analyze_sql_expression(expr_text: str, *, require_strict_dml: bool) -> bool:
+    """Return True if expr_text constructs a dynamic SQL query unsafely."""
+    segments = _scan_string_segments(expr_text)
+    if not segments:
+        return False
+
+    clause_re = SQL_DML_CLAUSE_RE if require_strict_dml else SQL_SINK_CLAUSE_RE
+    for grp, before, after in _group_implicit_strings(expr_text, segments):
+        combined_body = "".join(seg.body for seg in grp)
+        if not clause_re.search(combined_body):
+            continue
+        has_interp = any(_segment_has_interpolation(seg) for seg in grp)
+        has_concat = bool(
+            AFTER_CONCAT_OR_FORMAT_RE.match(after) or BEFORE_CONCAT_RE.search(before)
+        )
+        if has_interp or has_concat:
+            return True
+    return False
+
+
+def _extract_balanced_block(
+    lines: Sequence[str],
+    start_idx: int,
+    open_col: int,
+    max_lines: int = MAX_SQL_SPAN_LINES,
+) -> tuple[int, str]:
+    """Extract text from start_idx[open_col:] until paren depth closes or max_lines."""
+    depth = 0
+    end_idx = min(len(lines) - 1, start_idx + max_lines - 1)
+    snippet_text = "\n".join(lines[start_idx : end_idx + 1])
+    i = open_col
+    while i < len(snippet_text):
+        comment_end = _skip_comment(snippet_text, i)
+        if comment_end is not None:
+            i = comment_end
+            continue
+        opened = _match_quote_at(snippet_text, i)
+        if opened is not None:
+            _, quote, body_start = opened
+            i, _ = _consume_string(snippet_text, body_start, quote)
+            continue
+        ch = snippet_text[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth <= 0:
+                closed_text = snippet_text[: i + 1]
+                span_lines = closed_text.count("\n")
+                return start_idx + span_lines, closed_text
+        i += 1
+    return end_idx, snippet_text
+
+
+def _has_unclosed_delimiters(text: str) -> bool:
+    """Return True if text leaves parens, quotes, or line continuation open."""
+    if text.rstrip().endswith("\\"):
+        return True
+    depth = 0
+    i = 0
+    while i < len(text):
+        comment_end = _skip_comment(text, i)
+        if comment_end is not None:
+            i = comment_end
+            continue
+        opened = _match_quote_at(text, i)
+        if opened is not None:
+            _, quote, body_start = opened
+            end, was_closed = _consume_string(text, body_start, quote)
+            if not was_closed:
+                return True
+            i = end
+            continue
+        if text[i] in "([{":
+            depth += 1
+        elif text[i] in ")]}":
+            depth = max(0, depth - 1)
+        i += 1
+    return depth > 0
+
+
+def _collect_sink_sql_findings(
+    display_path: str, lines: Sequence[str], rule: SecurityRule
+) -> tuple[list[Finding], set[int]]:
+    """Detect single-line and multi-line SQLi inside .execute/.query/.raw calls."""
+    findings: list[Finding] = []
+    covered_lines: set[int] = set()
+    idx = 0
+    while idx < len(lines):
+        raw_line = lines[idx]
+        if is_comment_only_line(raw_line):
+            idx += 1
+            continue
+        match = SQL_SINK_CALL_RE.search(raw_line)
+        if match is None:
+            idx += 1
+            continue
+        open_col = match.end() - 1
+        end_idx, call_text = _extract_balanced_block(lines, idx, open_col)
+        if _analyze_sql_expression(call_text, require_strict_dml=False):
+            findings.append(
+                _make_finding(display_path, idx + 1, rule, format_snippet(raw_line))
+            )
+            covered_lines.update(range(idx + 1, end_idx + 2))
+            idx = end_idx + 1
+            continue
+        idx += 1
+    return findings, covered_lines
+
+
+def _extract_statement_block(
+    lines: Sequence[str],
+    start_idx: int,
+    max_lines: int = MAX_SQL_SPAN_LINES,
+) -> tuple[int, str]:
+    """Collect lines from start_idx until delimiters/quotes balance or max_lines."""
+    end_limit = min(len(lines) - 1, start_idx + max_lines - 1)
+    for end_idx in range(start_idx, end_limit + 1):
+        candidate = "\n".join(lines[start_idx : end_idx + 1])
+        if not _has_unclosed_delimiters(candidate):
+            return end_idx, candidate
+    return end_limit, "\n".join(lines[start_idx : end_limit + 1])
+
+
+def _collect_indirect_sql_findings(
+    display_path: str,
+    lines: Sequence[str],
+    covered_lines: set[int],
+    rule: SecurityRule,
+) -> list[Finding]:
+    """Detect dynamic SQL DML string assignments and multi-line SQL expressions."""
+    findings: list[Finding] = []
+    idx = 0
+    while idx < len(lines):
+        line_no = idx + 1
+        raw_line = lines[idx]
+        if line_no in covered_lines or is_comment_only_line(raw_line):
+            idx += 1
+            continue
+
+        if _has_unclosed_delimiters(raw_line) and STMT_UNCLOSED_ASSIGN_RE.search(
+            raw_line
+        ):
+            end_idx, block_text = _extract_statement_block(lines, idx)
+            if _analyze_sql_expression(block_text, require_strict_dml=True):
+                findings.append(
+                    _make_finding(display_path, line_no, rule, format_snippet(raw_line))
+                )
+                idx = end_idx + 1
+                continue
+        elif _analyze_sql_expression(raw_line, require_strict_dml=True):
+            findings.append(
+                _make_finding(display_path, line_no, rule, format_snippet(raw_line))
+            )
+        idx += 1
+    return findings
+
+
 def _evaluate_cors_line(
     raw_line: str,
     line_no: int,
@@ -437,12 +724,23 @@ def _evaluate_cors_line(
 
 def scan_lines(display_path: str, lines: Iterable[str]) -> list[Finding]:
     """Scan file lines against all security rules and return structured findings."""
-    findings: list[Finding] = []
+    line_list = list(lines)
+    sql_rule = RULE_BY_ID["SEC-003"]
     cors_rule = RULE_BY_ID["SEC-011"]
+
+    findings, covered_sql_lines = _collect_sink_sql_findings(
+        display_path, line_list, sql_rule
+    )
+    findings.extend(
+        _collect_indirect_sql_findings(
+            display_path, line_list, covered_sql_lines, sql_rule
+        )
+    )
+
     last_wildcard_line: int | None = None
     last_credentials_line: int | None = None
 
-    for line_no, raw_line in enumerate(lines, start=1):
+    for line_no, raw_line in enumerate(line_list, start=1):
         if is_comment_only_line(raw_line):
             continue
 

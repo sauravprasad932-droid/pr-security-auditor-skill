@@ -1,7 +1,7 @@
 ---
 name: pr-security-auditor
 description: Offline, zero-network security auditor for pull requests and repositories. Combines a 15-rule Python stdlib static preflight scanner (hardcoded secrets, SQLi, command injection, unsafe deserialization, SSRF, path traversal, weak JWT/TLS/CORS/crypto, XSS) with contextual logic auditing for IDOR/BOLA ownership checks, TOCTOU race conditions, and error leakage, rendering actionable patch reports.
-version: 1.0.0
+version: 1.0.1
 author: sauravprasad932-droid
 license: MIT
 compatibility: Claude Code, Cursor, Codex CLI, Windsurf
