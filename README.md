@@ -1,11 +1,21 @@
 # PR Security Auditor Skill
 
-[![CI](https://github.com/sauravprasad932-droid/pr-security-auditor-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/sauravprasad932-droid/pr-security-auditor-skill/actions/workflows/ci.yml)
+[![CI](https://github.com/sauravprasad932-droid/pr-security-auditor-skill/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sauravprasad932-droid/pr-security-auditor-skill/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Version: v1.0.1](https://img.shields.io/badge/Version-v1.0.1-informational.svg)](SKILL.md)
 [![Offline / Zero-Network](https://img.shields.io/badge/Network-Offline%20%2F%20Zero--Network-brightgreen.svg)](#privacy-and-zero-network-guarantee)
-[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-v1.0.0-purple.svg)](SKILL.md)
+[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-purple.svg)](SKILL.md)
 
-A deterministic, zero-dependency AI Agent Skill for auditing pull requests, diffs, and repositories. It pairs a 15-rule Python 3 standard-library static preflight scanner (`scripts/static_preflight.py`) with structured contextual auditing for authorization, concurrency, and error-leakage flaws—delivering reproducible JSON telemetry and drop-in remediation patches.
+A deterministic, zero-dependency AI Agent Skill for auditing pull requests, diffs, and repositories. Release **`v1.0.1`** pairs a 15-rule Python 3 standard-library static preflight scanner (`scripts/static_preflight.py`)—featuring quote- and comment-aware multi-line and indirect SQL injection detection (`CWE-89`)—with structured contextual auditing for IDOR/BOLA ownership checks, TOCTOU race conditions, and error leakage (`CTX-001`–`CTX-003`), verified by **10/10 passing unit tests** with **0 false positives**.
+
+---
+
+## Key Capabilities (`v1.0.1`)
+
+- **15 Offline Static Rules (`SEC-001`–`SEC-015`)**: Python 3 stdlib scanner with deterministic JSON output, comment-line skipping, `--git-diff` scoping, and repeatable `--exclude` rules.
+- **Quote- & Comment-Aware SQLi Engine (`CWE-89`)**: Detects single-line, Black/Ruff/Prettier multi-line `.execute()`/`.query()`/`.raw()` calls, and indirect SQL DML variable assignments (`SELECT ... FROM`, `INSERT INTO`, `UPDATE ... SET`, `DELETE FROM`) without false positives on parameterized `%s`/`$1` queries, SQLAlchemy `text()`, or English prose f-strings.
+- **Contextual Logic Auditing (`CTX-001`–`CTX-003`)**: Enforces manual agent inspection for flaws regex cannot catch—IDOR/BOLA ownership checks, TOCTOU race conditions on balances/quotas, and stack-trace leakage.
+- **Verified Reliability**: Backed by 10/10 `unittest` checks covering all 15 static rules, Windows/POSIX path normalization, and false-positive guards.
 
 ---
 
@@ -17,7 +27,7 @@ A deterministic, zero-dependency AI Agent Skill for auditing pull requests, diff
 | :--- | :--- | :--- | :--- |
 | `SEC-001` | `CRITICAL` | `CWE-798` | Hardcoded API keys and service tokens (AWS, GitHub, Stripe, OpenAI, Google, Slack) |
 | `SEC-002` | `CRITICAL` | `CWE-798` | Hardcoded private key headers (`RSA`, `EC`, `OPENSSH`, `PRIVATE KEY`) |
-| `SEC-003` | `CRITICAL` | `CWE-89` | SQL injection via interpolation, f-strings, or concatenation in `.execute()`, `.query()`, `.raw()` |
+| `SEC-003` | `CRITICAL` | `CWE-89` | SQL injection via single-line/multi-line `.execute()`, `.query()`, `.raw()` or indirect SQL DML string construction |
 | `SEC-004` | `CRITICAL` | `CWE-78` | OS command injection via `shell=True`, `os.system()`, `os.popen()`, `child_process.exec()` |
 | `SEC-005` | `CRITICAL` | `CWE-502` | Unsafe deserialization (`pickle.loads`, `marshal.loads`, `yaml.load` without `SafeLoader`) |
 | `SEC-006` | `HIGH` | `CWE-95` | Dynamic code execution (`eval()`, `exec()`, `new Function()`) |
@@ -59,7 +69,7 @@ def get_invoice(invoice_id: str, current_user: User = Depends(get_current_user))
 
 ### Audit Output Summary
 
-- **`[SEC-003]` SQL injection via string interpolation** (`CRITICAL`, `CWE-89`, `BLOCK MERGE`) at `invoices.py:4` — Attacker-controlled `invoice_id` is interpolated directly into `cursor.execute(f"SELECT ...")`.
+- **`[SEC-003]` SQL injection via string interpolation** (`CRITICAL`, `CWE-89`, `BLOCK MERGE`) at `invoices.py:4` — Attacker-controlled `invoice_id` is interpolated inside a multi-line `cursor.execute(...)` call.
 - **`[CTX-001]` Broken Object-Level Authorization (IDOR)** (`HIGH`, `CWE-639`, `BLOCK MERGE`) at `invoices.py:2` — `current_user` is authenticated, but the SQL query never scopes `owner_id = current_user.id`, allowing any user to read another tenant's invoice.
 - **`[CTX-003]` Raw exception leakage** (`LOW`, `CWE-209`, `ADVISORY`) at `invoices.py:8` — Returns `str(exc)` to external clients, exposing database driver and schema details.
 
@@ -95,13 +105,17 @@ npx skills add sauravprasad932-droid/pr-security-auditor-skill
 
 ### Option 2: Manual Installation
 
-Clone directly into your agent's skill directory (for Claude Code, Cursor, Codex CLI, or Windsurf):
+Clone directly into your project's agent skill directory:
 
 ```bash
+# Claude Code / Codex / Cursor
 git clone https://github.com/sauravprasad932-droid/pr-security-auditor-skill.git .claude/skills/pr-security-auditor
+
+# Antigravity / .agent workspace skills
+git clone https://github.com/sauravprasad932-droid/pr-security-auditor-skill.git .agent/skills/pr-security-auditor
 ```
 
-*(For global installation across all projects, clone into `~/.claude/skills/pr-security-auditor`.)*
+*(For global installation across all projects, clone into `~/.claude/skills/pr-security-auditor` or `~/.agent/skills/pr-security-auditor`.)*
 
 ---
 
@@ -127,15 +141,24 @@ python scripts/static_preflight.py . --exclude legacy --exclude vendor
 
 ## Privacy and Zero-Network Guarantee
 
-- **100% Local Execution**: `scripts/static_preflight.py` depends exclusively on the Python 3 standard library (`argparse`, `json`, `pathlib`, `re`, `subprocess`, `sys`).
+- **100% Local Execution**: `scripts/static_preflight.py` depends exclusively on the Python 3 standard library (`argparse`, `dataclasses`, `fnmatch`, `json`, `pathlib`, `re`, `subprocess`, `sys`, `typing`).
 - **Zero Outbound Network Calls**: No telemetry, no external API calls, and no cloud uploads—source code and secrets never leave your machine or CI runner.
-- **Cross-Platform Safe**: Tested on Windows and POSIX filesystems with UTF-8 file handling and normalized POSIX JSON paths.
+- **Cross-Platform Safe**: Tested on Windows (`python`) and macOS/Linux (`python3`) with UTF-8 file handling and normalized POSIX JSON paths.
 
 ---
 
 ## Support & Pro Rule Packs
 
-If `pr-security-auditor-skill` helps protect your repositories or saves review hours on every PR, consider sponsoring maintenance via GitHub Sponsors (`.github/FUNDING.yml`). Teams looking for custom framework rule packs (Terraform/IaC, GraphQL authorization, or compliance audit templates) can reach out or watch releases for upcoming Pro extensions.
+If `pr-security-auditor-skill` helps protect your repositories or saves review hours on every PR, consider sponsoring maintenance via GitHub Sponsors (`.github/FUNDING.yml`).
+
+---
+
+## Custom Agent Skills & Security Audits
+
+Need private enterprise rulesets (Terraform/IaC, GraphQL authorization, SOC 2 audit templates) or custom AI coding-agent workflows tailored to your stack?
+
+- **Email**: [sauravprasad932@gmail.com](mailto:sauravprasad932@gmail.com)
+- **LinkedIn**: [https://www.linkedin.com/in/saurav-prasad-9b9094339](https://www.linkedin.com/in/saurav-prasad-9b9094339)
 
 ---
 

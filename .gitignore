@@ -1,4 +1,5 @@
 dist/
+marketing/
 __pycache__/
 *.py[cod]
 *$py.class
