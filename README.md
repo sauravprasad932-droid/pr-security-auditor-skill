@@ -1,5 +1,6 @@
 # PR Security Auditor Skill
 
+[![CI](https://github.com/sauravprasad932-droid/pr-security-auditor-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/sauravprasad932-droid/pr-security-auditor-skill/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Offline / Zero-Network](https://img.shields.io/badge/Network-Offline%20%2F%20Zero--Network-brightgreen.svg)](#privacy-and-zero-network-guarantee)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-v1.0.0-purple.svg)](SKILL.md)
