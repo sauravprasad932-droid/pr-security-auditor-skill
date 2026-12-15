@@ -761,9 +761,9 @@ def scan_lines(display_path: str, lines: Iterable[str]) -> list[Finding]:
 
 
 def scan_file(path: Path, display_path: str) -> list[Finding]:
-    """Read a UTF-8 file (ignoring invalid bytes safely) and return findings."""
+    """Read a UTF-8 file (stripping any UTF-8 BOM) and return findings."""
     try:
-        content = path.read_text(encoding="utf-8", errors="replace")
+        content = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return []
     return scan_lines(display_path, content.splitlines())

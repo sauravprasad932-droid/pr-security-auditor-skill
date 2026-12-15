@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/sauravprasad932-droid/pr-security-auditor-skill/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sauravprasad932-droid/pr-security-auditor-skill/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version: v1.0.1](https://img.shields.io/badge/Version-v1.0.1-informational.svg)](SKILL.md)
+[![Version: v1.0.2](https://img.shields.io/badge/Version-v1.0.2-informational.svg)](SKILL.md)
 [![Offline / Zero-Network](https://img.shields.io/badge/Network-Offline%20%2F%20Zero--Network-brightgreen.svg)](#privacy-and-zero-network-guarantee)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-purple.svg)](SKILL.md)
 

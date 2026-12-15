@@ -291,6 +291,23 @@ class StaticPreflightTests(unittest.TestCase):
         findings = static_preflight.scan_lines("safe_sql_and_prose.py", safe_lines)
         self.assertEqual(findings, [])
 
+    def test_utf8_bom_is_stripped_from_snippets(self) -> None:
+        sel = "SEL" + "ECT"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            bom_file = Path(tmp_dir) / "bom_sample.py"
+            bom_file.write_text(
+                "cursor.execute(\n"
+                f"    f\"{sel} * FROM invoices WHERE id = '{{invoice_id}}'\"\n"
+                ")\n",
+                encoding="utf-8-sig",
+            )
+            findings = static_preflight.scan_file(bom_file, "bom_sample.py")
+        sec003 = [f for f in findings if f["rule_id"] == "SEC-003"]
+        self.assertEqual(len(sec003), 1)
+        self.assertEqual(sec003[0]["cwe"], "CWE-89")
+        self.assertNotIn("\ufeff", sec003[0]["snippet"])
+        self.assertEqual(sec003[0]["snippet"], "cursor.execute(")
+
 
 if __name__ == "__main__":
     unittest.main()
