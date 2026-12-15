@@ -2,14 +2,15 @@
 
 import hashlib
 import os
-from pathlib import Path
 import secrets
 import subprocess
-import jwt
+from pathlib import Path
+
 import requests
 import yaml
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from jose import jwt
 
 app = FastAPI()
 

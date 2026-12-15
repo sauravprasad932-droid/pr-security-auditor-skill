@@ -1,10 +1,24 @@
 // Synthetic vulnerable TypeScript fixtures for testing preflight rules.
 
-import * as child_process from "child_process";
-import * as crypto from "crypto";
-import * as fs from "fs";
-import * as https from "https";
-import * as jwt from "jsonwebtoken";
+declare const child_process: { exec: (cmd: string) => void };
+declare const crypto: {
+  createHash: (alg: string) => {
+    update: (value: string) => { digest: (encoding: string) => string };
+  };
+};
+declare const fs: {
+  readFile: (
+    filePath: string,
+    encoding: string,
+    cb: (err: unknown, data: string) => void
+  ) => void;
+};
+declare namespace https {
+  class Agent {
+    constructor(opts: { rejectUnauthorized: boolean });
+  }
+}
+declare const jwt: { decode: (token: string) => unknown };
 
 // SEC-001: Hardcoded synthetic API token
 const externalApiKey = "sk-testfake999999999999999999999999999999";
@@ -40,7 +54,10 @@ export function createInsecureAgent(): https.Agent {
   return new https.Agent({ rejectUnauthorized: false });
 }
 
-export function renderCommentUnsafe(container: HTMLElement, userHtml: string) {
+export function renderCommentUnsafe(
+  container: { innerHTML: string },
+  userHtml: string
+) {
   // SEC-010: React/DOM XSS sinks
   container.innerHTML = userHtml;
   return { dangerouslySetInnerHTML: { __html: userHtml } };

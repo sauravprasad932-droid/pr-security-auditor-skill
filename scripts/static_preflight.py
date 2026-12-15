@@ -7,14 +7,17 @@ Uses Python 3 standard library only and performs zero network calls.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
-from fnmatch import fnmatch
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Iterable, Sequence
+from dataclasses import dataclass
+from fnmatch import fnmatch
+from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
 
 DEFAULT_EXCLUDES: tuple[str, ...] = (
     ".git",
@@ -69,13 +72,32 @@ SCANNABLE_EXTENSIONS: frozenset[str] = frozenset(
 )
 
 SEVERITY_ORDER: tuple[str, ...] = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
-SEVERITY_RANK: dict[str, int] = {
-    sev: idx for idx, sev in enumerate(SEVERITY_ORDER)
-}
+SEVERITY_RANK: dict[str, int] = {sev: idx for idx, sev in enumerate(SEVERITY_ORDER)}
 
 COMMENT_PREFIXES: tuple[str, ...] = ("#", "//", "/*", "*")
 MAX_SNIPPET_LENGTH = 200
 CORS_MULTILINE_WINDOW = 6
+
+
+class Finding(TypedDict):
+    """Structured security finding emitted by the static preflight scanner."""
+
+    file: str
+    line: int
+    rule_id: str
+    severity: str
+    cwe: str
+    title: str
+    snippet: str
+
+
+class AuditReport(TypedDict):
+    """Top-level JSON report produced by the static preflight scanner."""
+
+    scanned_files: list[str]
+    summary: dict[str, int]
+    finding_count: int
+    findings: list[Finding]
 
 
 @dataclass(frozen=True)
@@ -130,9 +152,7 @@ RULES: tuple[SecurityRule, ...] = (
         severity="CRITICAL",
         cwe="CWE-798",
         title="Hardcoded private key block",
-        pattern=re.compile(
-            r"-----BEGIN\s+(?:[A-Z0-9]+\s+)?PRIVATE\s+KEY-----"
-        ),
+        pattern=re.compile(r"-----BEGIN\s+(?:[A-Z0-9]+\s+)?PRIVATE\s+KEY-----"),
     ),
     SecurityRule(
         rule_id="SEC-003",
@@ -345,14 +365,13 @@ def path_matches_excludes(rel_posix: str, excludes: Sequence[str]) -> bool:
         if "/" not in pattern:
             if any(part == pattern or fnmatch(part, pattern) for part in parts):
                 return True
-        else:
-            if (
-                rel_posix == pattern
-                or rel_posix.startswith(f"{pattern}/")
-                or fnmatch(rel_posix, pattern)
-                or f"/{pattern}/" in f"/{rel_posix}/"
-            ):
-                return True
+        elif (
+            rel_posix == pattern
+            or rel_posix.startswith(f"{pattern}/")
+            or fnmatch(rel_posix, pattern)
+            or f"/{pattern}/" in f"/{rel_posix}/"
+        ):
+            return True
     return False
 
 
@@ -372,9 +391,53 @@ def format_snippet(line: str) -> str:
     return text
 
 
-def scan_lines(display_path: str, lines: Iterable[str]) -> list[dict[str, object]]:
+def _make_finding(
+    display_path: str, line_no: int, rule: SecurityRule, snippet: str
+) -> Finding:
+    """Build a structured Finding dictionary for a rule match."""
+    return {
+        "file": display_path,
+        "line": line_no,
+        "rule_id": rule.rule_id,
+        "severity": rule.severity,
+        "cwe": rule.cwe,
+        "title": rule.title,
+        "snippet": snippet,
+    }
+
+
+def _evaluate_cors_line(
+    raw_line: str,
+    line_no: int,
+    last_wildcard_line: int | None,
+    last_credentials_line: int | None,
+) -> tuple[bool, int | None, int | None]:
+    """Track single-line and adjacent-line wildcard CORS + credentials pairs."""
+    has_wildcard = bool(CORS_WILDCARD_ORIGIN_RE.search(raw_line))
+    has_credentials = bool(CORS_CREDENTIALS_RE.search(raw_line))
+
+    if has_wildcard and has_credentials:
+        return True, None, None
+    if has_wildcard:
+        if (
+            last_credentials_line is not None
+            and line_no - last_credentials_line <= CORS_MULTILINE_WINDOW
+        ):
+            return True, None, None
+        return False, line_no, last_credentials_line
+    if has_credentials:
+        if (
+            last_wildcard_line is not None
+            and line_no - last_wildcard_line <= CORS_MULTILINE_WINDOW
+        ):
+            return True, None, None
+        return False, last_wildcard_line, line_no
+    return False, last_wildcard_line, last_credentials_line
+
+
+def scan_lines(display_path: str, lines: Iterable[str]) -> list[Finding]:
     """Scan file lines against all security rules and return structured findings."""
-    findings: list[dict[str, object]] = []
+    findings: list[Finding] = []
     cors_rule = RULE_BY_ID["SEC-011"]
     last_wildcard_line: int | None = None
     last_credentials_line: int | None = None
@@ -384,84 +447,22 @@ def scan_lines(display_path: str, lines: Iterable[str]) -> list[dict[str, object
             continue
 
         snippet = format_snippet(raw_line)
-        for rule in RULES:
-            if rule.pattern is None:
-                continue
-            if rule.pattern.search(raw_line):
-                findings.append(
-                    {
-                        "file": display_path,
-                        "line": line_no,
-                        "rule_id": rule.rule_id,
-                        "severity": rule.severity,
-                        "cwe": rule.cwe,
-                        "title": rule.title,
-                        "snippet": snippet,
-                    }
-                )
+        findings.extend(
+            _make_finding(display_path, line_no, rule, snippet)
+            for rule in RULES
+            if rule.pattern is not None and rule.pattern.search(raw_line)
+        )
 
-        has_wildcard = bool(CORS_WILDCARD_ORIGIN_RE.search(raw_line))
-        has_credentials = bool(CORS_CREDENTIALS_RE.search(raw_line))
-
-        if has_wildcard and has_credentials:
-            findings.append(
-                {
-                    "file": display_path,
-                    "line": line_no,
-                    "rule_id": cors_rule.rule_id,
-                    "severity": cors_rule.severity,
-                    "cwe": cors_rule.cwe,
-                    "title": cors_rule.title,
-                    "snippet": snippet,
-                }
-            )
-            last_wildcard_line = None
-            last_credentials_line = None
-        elif has_wildcard:
-            if (
-                last_credentials_line is not None
-                and line_no - last_credentials_line <= CORS_MULTILINE_WINDOW
-            ):
-                findings.append(
-                    {
-                        "file": display_path,
-                        "line": line_no,
-                        "rule_id": cors_rule.rule_id,
-                        "severity": cors_rule.severity,
-                        "cwe": cors_rule.cwe,
-                        "title": cors_rule.title,
-                        "snippet": snippet,
-                    }
-                )
-                last_wildcard_line = None
-                last_credentials_line = None
-            else:
-                last_wildcard_line = line_no
-        elif has_credentials:
-            if (
-                last_wildcard_line is not None
-                and line_no - last_wildcard_line <= CORS_MULTILINE_WINDOW
-            ):
-                findings.append(
-                    {
-                        "file": display_path,
-                        "line": line_no,
-                        "rule_id": cors_rule.rule_id,
-                        "severity": cors_rule.severity,
-                        "cwe": cors_rule.cwe,
-                        "title": cors_rule.title,
-                        "snippet": snippet,
-                    }
-                )
-                last_wildcard_line = None
-                last_credentials_line = None
-            else:
-                last_credentials_line = line_no
+        cors_hit, last_wildcard_line, last_credentials_line = _evaluate_cors_line(
+            raw_line, line_no, last_wildcard_line, last_credentials_line
+        )
+        if cors_hit:
+            findings.append(_make_finding(display_path, line_no, cors_rule, snippet))
 
     return findings
 
 
-def scan_file(path: Path, display_path: str) -> list[dict[str, object]]:
+def scan_file(path: Path, display_path: str) -> list[Finding]:
     """Read a UTF-8 file (ignoring invalid bytes safely) and return findings."""
     try:
         content = path.read_text(encoding="utf-8", errors="replace")
@@ -470,12 +471,8 @@ def scan_file(path: Path, display_path: str) -> list[dict[str, object]]:
     return scan_lines(display_path, content.splitlines())
 
 
-def collect_git_diff_files(
-    target: Path,
-    default_excludes: Sequence[str],
-    user_excludes: Sequence[str],
-) -> list[tuple[Path, str]]:
-    """Collect uncommitted modified files from `git diff --name-only HEAD`."""
+def _resolve_git_repo_root(target: Path) -> Path:
+    """Resolve the enclosing git repository root for target."""
     work_dir = target if target.is_dir() else target.parent
     if not work_dir.exists():
         work_dir = Path.cwd()
@@ -492,10 +489,29 @@ def collect_git_diff_files(
         raise RuntimeError(
             top_proc.stderr.strip() or "Target is not inside a git repository."
         )
+    return Path(top_proc.stdout.strip()).resolve()
 
-    repo_root = Path(top_proc.stdout.strip()).resolve()
+
+def _is_within_target(candidate: Path, resolved_target: Path, repo_root: Path) -> bool:
+    """Return True if candidate is inside resolved_target when target is scoped."""
+    if resolved_target == repo_root or candidate == resolved_target:
+        return True
+    try:
+        candidate.relative_to(resolved_target)
+        return True
+    except ValueError:
+        return False
+
+
+def collect_git_diff_files(
+    target: Path,
+    default_excludes: Sequence[str],
+    user_excludes: Sequence[str],
+) -> list[tuple[Path, str]]:
+    """Collect uncommitted modified files from `git diff --name-only HEAD`."""
+    repo_root = _resolve_git_repo_root(target)
     diff_proc = subprocess.run(
-        ["git", "diff", "--name-only", "HEAD"],
+        ["git", "-c", "core.quotepath=false", "diff", "--name-only", "HEAD"],
         cwd=str(repo_root),
         capture_output=True,
         text=True,
@@ -518,16 +534,11 @@ def collect_git_diff_files(
         candidate = (repo_root / rel_str).resolve()
         if not candidate.is_file() or not is_scannable_file(candidate):
             continue
-        if resolved_target != repo_root:
-            try:
-                candidate.relative_to(resolved_target)
-            except ValueError:
-                if candidate != resolved_target:
-                    continue
-        rel_repo = normalize_posix(candidate, repo_root)
-        if path_matches_excludes(rel_repo, active_excludes):
+        if not _is_within_target(candidate, resolved_target, repo_root):
             continue
-        files.append((candidate, rel_repo))
+        rel_repo = normalize_posix(candidate, repo_root)
+        if not path_matches_excludes(rel_repo, active_excludes):
+            files.append((candidate, rel_repo))
 
     files.sort(key=lambda item: item[1])
     return files
@@ -582,9 +593,9 @@ def collect_target_files(
     return collected
 
 
-def build_report(file_entries: Sequence[tuple[Path, str]]) -> dict[str, object]:
+def build_report(file_entries: Sequence[tuple[Path, str]]) -> AuditReport:
     """Scan collected files and construct the deterministic JSON audit report."""
-    findings: list[dict[str, object]] = []
+    findings: list[Finding] = []
     scanned_files: list[str] = []
 
     for file_path, display_path in file_entries:
@@ -593,16 +604,16 @@ def build_report(file_entries: Sequence[tuple[Path, str]]) -> dict[str, object]:
 
     findings.sort(
         key=lambda item: (
-            SEVERITY_RANK.get(str(item["severity"]), 99),
-            str(item["file"]),
-            int(item["line"]),
-            str(item["rule_id"]),
+            SEVERITY_RANK.get(item["severity"], 99),
+            item["file"],
+            item["line"],
+            item["rule_id"],
         )
     )
 
-    summary = {sev: 0 for sev in SEVERITY_ORDER}
+    summary = dict.fromkeys(SEVERITY_ORDER, 0)
     for finding in findings:
-        sev = str(finding["severity"])
+        sev = finding["severity"]
         if sev in summary:
             summary[sev] += 1
 
@@ -668,7 +679,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = build_report(files)
     print(json.dumps(report, indent=2))
 
-    if args.fail_on_findings and int(report["finding_count"]) > 0:
+    if args.fail_on_findings and report["finding_count"] > 0:
         return 1
     return 0
 

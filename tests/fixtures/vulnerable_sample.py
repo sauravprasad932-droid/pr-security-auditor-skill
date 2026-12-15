@@ -5,11 +5,12 @@ import os
 import pickle
 import random
 import subprocess
-import jwt
+
 import requests
 import yaml
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from jose import jwt
 
 app = FastAPI()
 
@@ -48,7 +49,7 @@ def run_admin_tool(hostname: str):
 def parse_untrusted(raw_bytes: bytes, raw_yaml: str):
     # SEC-005: Unsafe deserialization
     obj = pickle.loads(raw_bytes)
-    cfg = yaml.load(raw_yaml)
+    cfg = yaml.load(raw_yaml, Loader=yaml.Loader)
     return obj, cfg
 
 

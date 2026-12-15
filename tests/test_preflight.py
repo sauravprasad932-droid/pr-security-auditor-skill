@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures"
 SCRIPT_PATH = SCRIPTS_DIR / "static_preflight.py"
 
-sys.path.insert(0, str(SCRIPTS_DIR))
-import static_preflight  # noqa: E402
+try:
+    from scripts import static_preflight
+except ModuleNotFoundError:
+    sys.path.insert(0, str(REPO_ROOT))
+    from scripts import static_preflight
 
 
 EXPECTED_RULE_IDS = {f"SEC-{idx:03d}" for idx in range(1, 16)}
@@ -35,9 +38,7 @@ class StaticPreflightTests(unittest.TestCase):
 
         self.assertEqual(triggered, EXPECTED_RULE_IDS)
         self.assertEqual(report["finding_count"], len(findings))
-        self.assertEqual(
-            sum(report["summary"].values()), report["finding_count"]
-        )
+        self.assertEqual(sum(report["summary"].values()), report["finding_count"])
 
         required_keys = {
             "file",
@@ -212,9 +213,7 @@ class StaticPreflightTests(unittest.TestCase):
             )
 
             # Modify only edited.py so --git-diff inspects it exclusively.
-            shutil.copy2(
-                FIXTURES_DIR / "vulnerable_sample.py", repo_dir / "edited.py"
-            )
+            shutil.copy2(FIXTURES_DIR / "vulnerable_sample.py", repo_dir / "edited.py")
 
             proc = subprocess.run(
                 [sys.executable, str(SCRIPT_PATH), str(repo_dir), "--git-diff"],
